@@ -144,9 +144,69 @@ static void checkDts(const Bytes& surround, const Bytes& stereo) {
     std::cout << "dts passed, 2048 stereo sample frames per grouped input\n";
 }
 
+static void checkTrueHd(const Bytes& clip, int rate) {
+    SurroundDecoder single(AV_CODEC_ID_TRUEHD), grouped(AV_CODEC_ID_TRUEHD);
+    assert(single.ready() && grouped.ready());
+    std::vector<size_t> offsets{0};
+    std::vector<int16_t> expected;
+    const size_t samples = 2 * (rate / 1200);
+    size_t restart = 0;
+    for (size_t i = 0; i < 64; ++i) {
+        const size_t pos = offsets.back();
+        assert(pos + 8 <= clip.size());
+        const auto* unit = clip.data() + pos;
+        const size_t bytes = 2 * (((unit[0] & 15) << 8) | unit[1]);
+        assert(bytes >= 8 && pos + bytes <= clip.size());
+        if (i && !restart && unit[4] == 0xf8 && unit[5] == 0x72 &&
+            unit[6] == 0x6f && unit[7] == 0xba) restart = i;
+        assert(single.decode(unit, bytes));
+        assert(single.sampleRate() == rate && single.pcm().size() == samples);
+        expected.insert(expected.end(), single.pcm().begin(), single.pcm().end());
+        offsets.push_back(pos + bytes);
+    }
+    assert(std::any_of(expected.begin(), expected.end(), [](int16_t x) { return x > 100; }));
+    auto decode = [&](size_t first, size_t end) {
+        return grouped.decode(clip.data() + offsets[first], offsets[end] - offsets[first]);
+    };
+    for (size_t i = 0; i < 64; i += 16) {
+        assert(decode(i, i + 16));
+        assert(grouped.timestampOffsetUs() == 0);
+        assert(grouped.pcm().size() == 16 * samples);
+        assert(std::equal(grouped.pcm().begin(), grouped.pcm().end(), expected.begin() + i * samples));
+    }
+
+    // Seek into a run of minor units. Only the current group's skipped
+    // units shift its presentation time, even after an empty work item.
+    assert(restart >= 5 && restart + 13 < 64);
+    grouped.flush();
+    assert(decode(1, restart - 3) && grouped.pcm().empty());
+    assert(decode(restart - 3, restart + 13));
+    assert(grouped.timestampOffsetUs() == 2500);
+    assert(grouped.pcm().size() == 13 * samples);
+    assert(std::equal(grouped.pcm().begin(), grouped.pcm().end(),
+                      expected.begin() + restart * samples));
+    assert(decode(restart + 13, restart + 14));
+    assert(grouped.timestampOffsetUs() == 0);
+
+    grouped.flush();
+    assert(!grouped.decode(clip.data(), offsets[16] - 1));
+    assert(grouped.pcm().empty());
+    Bytes oversized(SurroundDecoder::kMaxInputBytes + 1);
+    assert(!grouped.decode(oversized.data(), oversized.size()));
+    Bytes invalid(8, 0);
+    assert(!grouped.decode(invalid.data(), invalid.size()));
+    Bytes tooMany(clip.begin(), clip.begin() + offsets[64]);
+    tooMany.insert(tooMany.end(), clip.begin(), clip.begin() + offsets[1]);
+    assert(!grouped.decode(tooMany.data(), tooMany.size()));
+    assert(grouped.pcm().empty());
+    assert(decode(0, 64) && grouped.pcm() == expected);
+    std::cout << "truehd passed at " << rate << " Hz, single, grouped and seek\n";
+}
+
 int main(int argc, char** argv) {
-    assert(argc == 7);
+    assert(argc == 10);
     assert(!SurroundDecoder(AV_CODEC_ID_AAC).ready());
+    for (int i = 0; i < 3; ++i) checkTrueHd(readFile(argv[7 + i]), 48000 << i);
     checkDts(readFile(argv[5]), readFile(argv[6]));
     check(AV_CODEC_ID_AC3, readClip(argv[1], 4), readClip(argv[2], 1));
     check(AV_CODEC_ID_EAC3, readClip(argv[3], 4), readClip(argv[4], 1));

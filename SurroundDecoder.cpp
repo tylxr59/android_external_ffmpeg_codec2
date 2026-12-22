@@ -12,7 +12,8 @@ extern "C" {
 namespace android {
 
 SurroundDecoder::SurroundDecoder(AVCodecID id) {
-    if (id != AV_CODEC_ID_AC3 && id != AV_CODEC_ID_EAC3 && id != AV_CODEC_ID_DTS) return;
+    if (id != AV_CODEC_ID_AC3 && id != AV_CODEC_ID_EAC3 &&
+        id != AV_CODEC_ID_DTS && id != AV_CODEC_ID_TRUEHD) return;
     const AVCodec* codec = avcodec_find_decoder(id);
     // This synchronous component cannot associate delayed frames with later work.
     if (!codec || (codec->capabilities & AV_CODEC_CAP_DELAY)) return;
@@ -39,11 +40,19 @@ void SurroundDecoder::flush() {
     swr_free(&mConverter);
     mPcm.clear();
     mSampleRate = 0;
+    mTrueHdSynced = false;
+    mTimestampOffsetUs = 0;
 }
 
 bool SurroundDecoder::decode(const uint8_t* data, size_t size) {
     mPcm.clear();
+    mTimestampOffsetUs = 0;
     if (!ready() || !data || !size || size > kMaxInputBytes) return false;
+    if (mContext->codec_id == AV_CODEC_ID_TRUEHD) {
+        if (decodeTrueHd(data, size)) return true;
+        flush();
+        return false;
+    }
     if (mContext->codec_id == AV_CODEC_ID_DTS) {
         if (decodeDts(data, size)) return true;
         flush();
@@ -65,6 +74,32 @@ bool SurroundDecoder::decode(const uint8_t* data, size_t size) {
     if (decodePacket(data, size)) return true;
     flush();
     return false;
+}
+
+bool SurroundDecoder::decodeTrueHd(const uint8_t* data, size_t size) {
+    // Media3 batches 16 units. Each length includes its header, in 16-bit words.
+    constexpr unsigned kMaxUnits = 64;
+    unsigned skipped = 0;
+    for (unsigned i = 0; size; ++i) {
+        if (i == kMaxUnits || size < 6) return false;
+        const size_t bytes = 2 * (AV_RB16(data) & 0xfff);
+        if (bytes < 6 || bytes > size) return false;
+
+        // After a flush FFmpeg needs the next major sync to restore parameters.
+        // Only skip leading units. Once synced, require PCM for every unit.
+        if (!mTrueHdSynced && (bytes < 8 || AV_RB32(data + 4) != 0xf8726fba)) {
+            ++skipped;
+        } else {
+            if (!decodePacket(data, bytes)) return false;
+            mTrueHdSynced = true;
+        }
+        data += bytes;
+        size -= bytes;
+    }
+    // 40 samples at 48 kHz, 80 at 96 kHz or 160 at 192 kHz. Each work
+    // carries its own timestamp, so only account for skips within this group.
+    if (!mPcm.empty()) mTimestampOffsetUs = (skipped * 1000000u + 600) / 1200;
+    return true;
 }
 
 bool SurroundDecoder::decodeDts(const uint8_t* data, size_t size) {
@@ -134,17 +169,25 @@ bool SurroundDecoder::appendFrame() {
     // This only changes layout and sample format. No rate conversion or
     // delayed samples are allowed, including on the last packet before EOS.
     AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-    // The float decoders emit planar floats in native channel order.
-    // Rebuild the matrix on a layout switch even if the sample rate is unchanged.
-    if ((mContext->codec_id == AV_CODEC_ID_DTS && rate != 44100 && rate != 48000) ||
-        mFrame->ch_layout.nb_channels > (mContext->codec_id == AV_CODEC_ID_EAC3 ? 8 : 6) ||
-        mFrame->format != AV_SAMPLE_FMT_FLTP ||
+    const auto format = static_cast<AVSampleFormat>(mFrame->format);
+    const auto id = mContext->codec_id;
+    const int maxChannels = (id == AV_CODEC_ID_EAC3 || id == AV_CODEC_ID_TRUEHD) ? 8 : 6;
+    if (id == AV_CODEC_ID_TRUEHD) {
+        if ((rate != 48000 && rate != 96000 && rate != 192000) ||
+            (format != AV_SAMPLE_FMT_S16 && format != AV_SAMPLE_FMT_S32)) return false;
+    } else if (format != AV_SAMPLE_FMT_FLTP ||
+               (id == AV_CODEC_ID_DTS && rate != 44100 && rate != 48000)) {
+        return false;
+    }
+    if (mFrame->ch_layout.nb_channels > maxChannels ||
         mFrame->ch_layout.order != AV_CHANNEL_ORDER_NATIVE) return false;
-    if (!mConverter || mSampleRate != rate || mChannelMask != mFrame->ch_layout.u.mask) {
+    if (!mConverter || mSampleRate != rate || mFormat != format ||
+        mChannelMask != mFrame->ch_layout.u.mask) {
         swr_free(&mConverter);
         if (swr_alloc_set_opts2(&mConverter, &stereo, AV_SAMPLE_FMT_S16, rate,
-                &mFrame->ch_layout, AV_SAMPLE_FMT_FLTP,
+                &mFrame->ch_layout, format,
                 rate, 0, nullptr) < 0 || swr_init(mConverter) < 0) return false;
+        mFormat = format;
         mSampleRate = rate;
         mChannelMask = mFrame->ch_layout.u.mask;
     }

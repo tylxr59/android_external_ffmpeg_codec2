@@ -26,6 +26,10 @@ const Codec kCodecs[] = {
      32000, 640000, 6, {32000, 44100, 48000}},
     {"c2.ffmpeg.eac3.decoder", MEDIA_MIMETYPE_AUDIO_EAC3, AV_CODEC_ID_EAC3,
      32000, 6144000, 8, {16000, 22050, 24000, 32000, 44100, 48000}},
+    {"c2.ffmpeg.truehd.decoder", MEDIA_MIMETYPE_AUDIO_DOLBY_TRUEHD, AV_CODEC_ID_TRUEHD,
+     8000, 18000000, 8, {48000, 96000, 192000}},
+    {"c2.ffmpeg.truehd.media3.decoder", "audio/true-hd", AV_CODEC_ID_TRUEHD,
+     8000, 18000000, 8, {48000, 96000, 192000}},
     {"c2.ffmpeg.dts.decoder", MEDIA_MIMETYPE_AUDIO_DTS, AV_CODEC_ID_DTS,
      96000, 1524000, 6, {44100, 48000}},
 };
@@ -146,6 +150,13 @@ private:
         if (!mDecoder.decode(input.data(), input.capacity())) {
             work->result = C2_CORRUPTED;
             return;
+        }
+
+        if (mDecoder.pcm().empty()) return;
+        const int64_t pts = in.ordinal.timestamp.peekll();
+        const int64_t offset = mDecoder.timestampOffsetUs();
+        if (offset && pts >= 0 && pts <= INT64_MAX - offset) {
+            out.ordinal.timestamp = pts + offset;
         }
 
         work->result = mInterface->updateOutput(mDecoder.sampleRate(), out);

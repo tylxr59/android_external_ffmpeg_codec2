@@ -16,6 +16,12 @@ ffmpeg -loglevel error -f lavfi -i 'sine=frequency=997:sample_rate=48000' \
     -ac 6 -c:a dca -strict experimental -b:a 1509k -frames:a 4 -f dts "$tmp/surround.dts"
 ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=44100' \
     -ac 2 -c:a dca -strict experimental -b:a 768k -frames:a 2 -f dts "$tmp/stereo.dts"
+for rate in 48000 96000 192000; do
+    channels=2
+    if [[ $rate == 48000 ]]; then channels=6; fi
+    ffmpeg -loglevel error -f lavfi -i "sine=frequency=997:sample_rate=$rate" \
+        -ac "$channels" -c:a truehd -strict experimental -frames:a 64 -f truehd "$tmp/$rate.thd"
+done
 # FFMPEG_PREFIX can select a local FFmpeg installation for the decoder under test.
 if [[ -n ${FFMPEG_PREFIX:-} ]]; then
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig"
@@ -25,4 +31,4 @@ fi
     -fno-omit-frame-pointer -I. SurroundDecoder.cpp tests/SurroundDecoderTest.cpp \
     $(pkg-config --cflags --libs libavcodec libavutil libswresample) -o "$tmp/check"
 "$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3" \
-    "$tmp/surround.dts" "$tmp/stereo.dts"
+    "$tmp/surround.dts" "$tmp/stereo.dts" "$tmp/48000.thd" "$tmp/96000.thd" "$tmp/192000.thd"
