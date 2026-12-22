@@ -11,7 +11,8 @@ extern "C" {
 
 namespace android {
 
-SurroundDecoder::SurroundDecoder(AVCodecID id) {
+SurroundDecoder::SurroundDecoder(AVCodecID id, DtsMode mode) : mDtsMode(mode) {
+    if (mode == DtsMode::Hd && id != AV_CODEC_ID_DTS) return;
     if (id != AV_CODEC_ID_AC3 && id != AV_CODEC_ID_EAC3 && id != AV_CODEC_ID_DTS) return;
     const AVCodec* codec = avcodec_find_decoder(id);
     // This synchronous component cannot associate delayed frames with later work.
@@ -19,8 +20,13 @@ SurroundDecoder::SurroundDecoder(AVCodecID id) {
     mFrame = av_frame_alloc();
     mPacket = av_packet_alloc();
     mContext = avcodec_alloc_context3(codec);
+    if (mContext && mode == DtsMode::Hd) {
+        mContext->flags |= AV_CODEC_FLAG_BITEXACT;
+        mContext->err_recognition |= AV_EF_EXPLODE;
+    }
     if (!mFrame || !mPacket || !mContext ||
-        (id == AV_CODEC_ID_DTS && av_opt_set_int(mContext->priv_data, "core_only", 1, 0) < 0) ||
+        (id == AV_CODEC_ID_DTS &&
+         av_opt_set_int(mContext->priv_data, "core_only", mode == DtsMode::Core, 0) < 0) ||
         avcodec_open2(mContext, codec, nullptr) < 0) {
         avcodec_free_context(&mContext);
     }
@@ -43,7 +49,7 @@ void SurroundDecoder::flush() {
 
 bool SurroundDecoder::decode(const uint8_t* data, size_t size) {
     mPcm.clear();
-    if (!ready() || !data || !size || size > kMaxInputBytes) return false;
+    if (!ready() || !data || !size || size > inputLimit(mDtsMode)) return false;
     if (mContext->codec_id == AV_CODEC_ID_DTS) {
         if (decodeDts(data, size)) return true;
         flush();
@@ -67,40 +73,49 @@ bool SurroundDecoder::decode(const uint8_t* data, size_t size) {
     return false;
 }
 
+// FSIZE occupies bits 46..59 of the unpacked DTS core header.
+static size_t coreSize(const uint8_t* data, size_t size) {
+    if (size < 10) return 0;
+    const uint32_t sync = AV_RB32(data);
+    const bool packed = sync == 0x1fffe800 || sync == 0xff1f00e8;
+    const bool le = sync == 0xfe7f0180 || sync == 0xff1f00e8;
+    if (!packed && sync != 0x7ffe8001 && sync != 0xfe7f0180) return 0;
+    auto word = [data, le](size_t i) -> uint32_t {
+        return le ? AV_RL16(data + 2 * i) : AV_RB16(data + 2 * i);
+    };
+    const uint32_t field = packed ? (word(3) << 4) | ((word(4) & 0x3fff) >> 10)
+                                  : (word(2) << 12) | (word(3) >> 4);
+    size_t bytes = (field & 0x3fff) + 1;
+    if (bytes < 96) return 0;
+    // Fourteen payload bits per 16-bit word, including the last partial word.
+    if (packed) bytes = 2 * ((bytes * 8 + 13) / 14);
+    return bytes;
+}
+
 bool SurroundDecoder::decodeDts(const uint8_t* data, size_t size) {
-    // FFmpeg's DCA decoder consumes the whole packet after one core. Split
-    // grouped syncframes at FSIZE (bits 46..59 of the unpacked header).
+    constexpr uint32_t kExss = 0x64582025;
+    const bool hd = mDtsMode == DtsMode::Hd;
     while (size) {
         if (size < 10) return false;
-        const uint32_t sync = AV_RB32(data);
-        const bool packed = sync == 0x1fffe800 || sync == 0xff1f00e8;
-        const bool le = sync == 0xfe7f0180 || sync == 0xff1f00e8;
-        if (!packed && sync != 0x7ffe8001 && sync != 0xfe7f0180) return false;
-        auto word = [data, le](size_t i) -> uint32_t {
-            return le ? AV_RL16(data + 2 * i) : AV_RB16(data + 2 * i);
-        };
-        const uint32_t field = packed ? (word(3) << 4) | ((word(4) & 0x3fff) >> 10)
-                                      : (word(2) << 12) | (word(3) >> 4);
-        size_t bytes = (field & 0x3fff) + 1;
-        if (bytes < 96) return false;
-        // Fourteen payload bits per 16-bit word, including the last partial word.
-        if (packed) bytes = 2 * ((bytes * 8 + 13) / 14);
-        if (bytes > size || !decodePacket(data, bytes)) return false;
-        data += bytes;
-        size -= bytes;
+        const bool coreless = AV_RB32(data) == kExss;
+        const size_t core = coreless ? 0 : coreSize(data, size);
+        if (coreless ? !hd : (!core || core > size)) return false;
 
-        // A_DTS may carry an aligned extension after the core. Skip only a
-        // complete EXSS of the declared length. Never decode HD extensions.
-        const size_t pad = (4 - bytes % 4) % 4;
-        if (size >= pad + 10 && AV_RB32(data + pad) == 0x64582025) {
-            const uint8_t* ext = data + pad;
+        // A core and its aligned EXSS form one DCA packet. FFmpeg consumes
+        // the entire packet, so never include the next independent frame.
+        size_t bytes = core;
+        const size_t offset = (core + 3) & ~size_t(3);
+        if (size >= offset + 10 && AV_RB32(data + offset) == kExss) {
+            const uint8_t* ext = data + offset;
             const bool wide = ext[5] & 0x20;
             const size_t length = 1 + (wide ? (AV_RB32(ext + 6) >> 5) & 0xfffff
                                             : (AV_RB32(ext + 6) >> 13) & 0xffff);
-            if (length < 10 || length > size - pad) return false;
-            data += pad + length;
-            size -= pad + length;
+            if (length < 10 || length > size - offset) return false;
+            bytes = offset + length;
         }
+        if (!decodePacket(data, hd ? bytes : core)) return false;
+        data += bytes;
+        size -= bytes;
     }
     return true;
 }
@@ -134,17 +149,22 @@ bool SurroundDecoder::appendFrame() {
     // This only changes layout and sample format. No rate conversion or
     // delayed samples are allowed, including on the last packet before EOS.
     AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-    // The float decoders emit planar floats in native channel order.
-    // Rebuild the matrix on a layout switch even if the sample rate is unchanged.
-    if ((mContext->codec_id == AV_CODEC_ID_DTS && rate != 44100 && rate != 48000) ||
-        mFrame->ch_layout.nb_channels > (mContext->codec_id == AV_CODEC_ID_EAC3 ? 8 : 6) ||
-        mFrame->format != AV_SAMPLE_FMT_FLTP ||
+    const auto format = static_cast<AVSampleFormat>(mFrame->format);
+    const bool hd = mDtsMode == DtsMode::Hd;
+    const int maxChannels = (hd || mContext->codec_id == AV_CODEC_ID_EAC3) ? 8 : 6;
+    if (mContext->codec_id == AV_CODEC_ID_DTS && rate != 44100 && rate != 48000 &&
+        !(hd && (rate == 88200 || rate == 96000 || rate == 176400 || rate == 192000))) return false;
+    if (format != AV_SAMPLE_FMT_FLTP &&
+        !(hd && (format == AV_SAMPLE_FMT_S16P || format == AV_SAMPLE_FMT_S32P))) return false;
+    if (mFrame->ch_layout.nb_channels > maxChannels ||
         mFrame->ch_layout.order != AV_CHANNEL_ORDER_NATIVE) return false;
-    if (!mConverter || mSampleRate != rate || mChannelMask != mFrame->ch_layout.u.mask) {
+    if (!mConverter || mSampleRate != rate || mFormat != format ||
+        mChannelMask != mFrame->ch_layout.u.mask) {
         swr_free(&mConverter);
         if (swr_alloc_set_opts2(&mConverter, &stereo, AV_SAMPLE_FMT_S16, rate,
-                &mFrame->ch_layout, AV_SAMPLE_FMT_FLTP,
+                &mFrame->ch_layout, format,
                 rate, 0, nullptr) < 0 || swr_init(mConverter) < 0) return false;
+        mFormat = format;
         mSampleRate = rate;
         mChannelMask = mFrame->ch_layout.u.mask;
     }

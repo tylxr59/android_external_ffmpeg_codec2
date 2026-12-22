@@ -109,6 +109,12 @@ static void checkDts(const Bytes& surround, const Bytes& stereo) {
     assert(std::any_of(expected.begin(), expected.end(), [](int16_t x) { return x > 100; }));
     assert(grouped.decode(surround.data(), surround.size()));
     assert(grouped.pcm() == expected);
+    SurroundDecoder hd(AV_CODEC_ID_DTS, SurroundDecoder::DtsMode::Hd);
+    assert(hd.ready() && hd.decode(surround.data(), surround.size()));
+    assert(hd.pcm().size() == expected.size());
+    assert(hd.decode(stereo.data(), stereo.size()) && hd.sampleRate() == 44100);
+    Bytes tooLarge(SurroundDecoder::inputLimit(SurroundDecoder::DtsMode::Hd) + 1);
+    assert(!hd.decode(tooLarge.data(), tooLarge.size()));
     assert(grouped.decode(stereo.data(), stereo.size()));
     assert(grouped.sampleRate() == 44100 && grouped.pcm().size() == 2 * 512 * 2);
     for (auto frame : {first, pack14(first)}) {
@@ -130,6 +136,8 @@ static void checkDts(const Bytes& surround, const Bytes& stereo) {
         assert(!grouped.decode(ext.data(), ext.size()));
         Bytes clip(first);
         clip.insert(clip.end(), ext.begin(), ext.end());
+        assert(!hd.decode(clip.data(), clip.size() - 1));
+        assert(hd.pcm().empty());
         assert(!grouped.decode(clip.data(), clip.size() - 1));
         assert(grouped.pcm().empty());
         clip.insert(clip.end(), first.begin(), first.end());
@@ -144,8 +152,36 @@ static void checkDts(const Bytes& surround, const Bytes& stereo) {
     std::cout << "dts passed, 2048 stereo sample frames per grouped input\n";
 }
 
+static void checkHd(const Bytes& clip, const Bytes& reference, bool coreless) {
+    SurroundDecoder hd(AV_CODEC_ID_DTS, SurroundDecoder::DtsMode::Hd);
+    SurroundDecoder core(AV_CODEC_ID_DTS);
+    assert(hd.ready() && clip.size() > 1);
+    assert(!hd.decode(clip.data(), clip.size() - 1));
+    assert(hd.pcm().empty());
+    assert(hd.decode(clip.data(), clip.size()));
+    const auto pcm = hd.pcm();
+    assert(hd.sampleRate() == 48000 && pcm.size() == 3072 * 2);
+    assert(reference.size() == pcm.size() * 2);
+    int peak = 0;
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        int16_t sample = reference[2 * i] | (reference[2 * i + 1] << 8);
+        peak = std::max(peak, std::abs(pcm[i] - sample));
+    }
+    assert(peak <= 1);
+    if (coreless) {
+        assert(!core.decode(clip.data(), clip.size()));
+    } else {
+        assert(core.decode(clip.data(), clip.size()));
+        assert(core.pcm().size() == pcm.size() && core.pcm() != pcm);
+    }
+    hd.flush();
+    assert(hd.decode(clip.data(), clip.size()) && hd.pcm() == pcm);
+    std::cout << "DTS-HD grouped input passed, peak PCM16 difference " << peak << "\n";
+}
+
 int main(int argc, char** argv) {
-    assert(argc == 7);
+    assert(argc == 7 || argc == 15);
+    for (int i = 7; i < argc; i += 2) checkHd(readFile(argv[i]), readFile(argv[i + 1]), i == 13);
     assert(!SurroundDecoder(AV_CODEC_ID_AAC).ready());
     checkDts(readFile(argv[5]), readFile(argv[6]));
     check(AV_CODEC_ID_AC3, readClip(argv[1], 4), readClip(argv[2], 1));

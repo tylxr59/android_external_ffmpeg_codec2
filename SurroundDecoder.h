@@ -18,7 +18,12 @@ class SurroundDecoder {
 public:
     static constexpr size_t kMaxInputBytes = 32768;
 
-    explicit SurroundDecoder(AVCodecID id);
+    enum class DtsMode { Core, Hd };
+    static constexpr size_t inputLimit(DtsMode mode) {
+        return mode == DtsMode::Hd ? 128 * 1024 : kMaxInputBytes;
+    }
+
+    explicit SurroundDecoder(AVCodecID id, DtsMode mode = DtsMode::Core);
     ~SurroundDecoder();
     SurroundDecoder(const SurroundDecoder&) = delete;
     SurroundDecoder& operator=(const SurroundDecoder&) = delete;
@@ -34,6 +39,8 @@ private:
     bool decodePacket(const uint8_t* data, size_t size);
     bool appendFrame();
 
+    const DtsMode mDtsMode;
+    AVSampleFormat mFormat = AV_SAMPLE_FMT_NONE;
     AVCodecContext* mContext = nullptr;
     AVFrame* mFrame = nullptr;
     AVPacket* mPacket = nullptr;

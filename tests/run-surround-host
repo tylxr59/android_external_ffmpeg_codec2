@@ -16,6 +16,18 @@ ffmpeg -loglevel error -f lavfi -i 'sine=frequency=997:sample_rate=48000' \
     -ac 6 -c:a dca -strict experimental -b:a 1509k -frames:a 4 -f dts "$tmp/surround.dts"
 ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=44100' \
     -ac 2 -c:a dca -strict experimental -b:a 768k -frames:a 2 -f dts "$tmp/stereo.dts"
+# Optionally exercise the four lossless/high-resolution clips from
+# FFmpeg's fate-suite/dts directory. Strip the DTS-HD file container first.
+hd=()
+if [[ -n ${DTS_HD_SAMPLES:-} ]]; then
+    for name in xbr_51_24_48_3840 xll_51_24_48_768 xll_71_24_48_768_0 xll_51_24_48_none; do
+        ffmpeg -v error -i "$DTS_HD_SAMPLES/$name.dtshd" -c:a copy -f dts "$tmp/$name.dts"
+        ffmpeg -v error -flags +bitexact -f dts -i "$tmp/$name.dts" -ac 2 -f s16le "$tmp/$name.pcm"
+        hd+=("$tmp/$name.dts" "$tmp/$name.pcm")
+    done
+else
+    echo "DTS-HD reference clips skipped (set DTS_HD_SAMPLES)"
+fi
 # FFMPEG_PREFIX can select a local FFmpeg installation for the decoder under test.
 if [[ -n ${FFMPEG_PREFIX:-} ]]; then
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig"
@@ -25,4 +37,4 @@ fi
     -fno-omit-frame-pointer -I. SurroundDecoder.cpp tests/SurroundDecoderTest.cpp \
     $(pkg-config --cflags --libs libavcodec libavutil libswresample) -o "$tmp/check"
 "$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3" \
-    "$tmp/surround.dts" "$tmp/stereo.dts"
+    "$tmp/surround.dts" "$tmp/stereo.dts" "${hd[@]}"
