@@ -59,6 +59,19 @@ public:
                 .withConstValue(new C2StreamMaxBufferSizeInfo::input(
                         0u, SurroundDecoder::inputLimit(codec.dtsMode)))
                 .build());
+        if (codec.dtsMode == SurroundDecoder::DtsMode::Hd) {
+            // This is a configuration hint. FFmpeg detects the actual profile
+            // from the access unit, including for clients omitting KEY_PROFILE.
+            addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                    .withDefault(new C2StreamProfileLevelInfo::input(
+                            0u, C2Config::PROFILE_DTS_HD_HRA, C2Config::LEVEL_UNUSED))
+                    .withFields({
+                        C2F(mProfileLevel, profile).oneOf({
+                            C2Config::PROFILE_DTS_HD_HRA, C2Config::PROFILE_DTS_HD_MA}),
+                        C2F(mProfileLevel, level).oneOf({C2Config::LEVEL_UNUSED})})
+                    .withSetter(ProfileLevelSetter)
+                    .build());
+        }
         addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
                 .withDefault(new C2StreamBitrateInfo::input(0u, 192000))
                 .withFields({C2F(mBitrate, value).inRange(codec.minBitrate, codec.maxBitrate)})
@@ -97,6 +110,21 @@ public:
     }
 
 private:
+    using ProfileParam = C2P<C2StreamProfileLevelInfo::input>;
+    static C2R ProfileLevelSetter(bool, const ProfileParam& old, ProfileParam& me) {
+        C2R result = C2R::Ok();
+        if (!me.F(me.v.profile).supportsAtAll(me.v.profile)) {
+            result = result.plus(C2SettingResultBuilder::BadValue(me.F(me.v.profile)));
+            me.set().profile = old.v.profile;
+        }
+        if (!me.F(me.v.level).supportsAtAll(me.v.level)) {
+            result = result.plus(C2SettingResultBuilder::BadValue(me.F(me.v.level)));
+            me.set().level = old.v.level;
+        }
+        return result;
+    }
+
+    std::shared_ptr<C2StreamProfileLevelInfo::input> mProfileLevel;
     std::shared_ptr<C2StreamMaxBufferSizeInfo::input> mInputSize;
     std::shared_ptr<C2StreamBitrateInfo::input> mBitrate;
     std::shared_ptr<C2StreamSampleRateInfo::output> mRate;

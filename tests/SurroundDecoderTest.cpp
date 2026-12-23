@@ -215,6 +215,16 @@ static void checkTrueHd(const Bytes& clip, int rate) {
     std::cout << "truehd passed at " << rate << " Hz, single, grouped and seek\n";
 }
 
+static int expectedProfile = AV_PROFILE_DTS;
+static unsigned checkedFrames;
+
+namespace android {
+void checkDecodedDtsProfile(int profile) {
+    assert(profile == expectedProfile);
+    ++checkedFrames;
+}
+}
+
 static void checkHd(const Bytes& clip, const Bytes& reference, bool coreless) {
     SurroundDecoder hd(AV_CODEC_ID_DTS, SurroundDecoder::DtsMode::Hd);
     SurroundDecoder core(AV_CODEC_ID_DTS);
@@ -244,7 +254,13 @@ static void checkHd(const Bytes& clip, const Bytes& reference, bool coreless) {
 
 int main(int argc, char** argv) {
     assert(argc == 10 || argc == 18);
-    for (int i = 10; i < argc; i += 2) checkHd(readFile(argv[i]), readFile(argv[i + 1]), i == 16);
+    for (int i = 10; i < argc; i += 2) {
+        expectedProfile = i == 10 ? AV_PROFILE_DTS_HD_HRA : AV_PROFILE_DTS_HD_MA;
+        checkedFrames = 0;
+        checkHd(readFile(argv[i]), readFile(argv[i + 1]), i == 16);
+        assert(checkedFrames > 0);
+    }
+    expectedProfile = AV_PROFILE_DTS;
     assert(!SurroundDecoder(AV_CODEC_ID_AAC).ready());
     for (int i = 0; i < 3; ++i) checkTrueHd(readFile(argv[7 + i]), 48000 << i);
     checkDts(readFile(argv[5]), readFile(argv[6]));
