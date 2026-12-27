@@ -42,7 +42,7 @@ if [[ -n ${FFMPEG_PREFIX:-} ]]; then
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig"
     export LD_LIBRARY_PATH="$FFMPEG_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
-"${CXX:-c++}" -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+"${CXX:-c++}" -std=c++17 -DSURROUND_HOST_TEST -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-omit-frame-pointer -I. SurroundDecoder.cpp tests/SurroundDecoderTest.cpp \
     $(pkg-config --cflags --libs libavcodec libavutil libswresample) -o "$tmp/check"
 "$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3" \

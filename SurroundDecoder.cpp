@@ -172,7 +172,14 @@ bool SurroundDecoder::decodePacket(const uint8_t* data, size_t size) {
     return false;
 }
 
+#ifdef SURROUND_HOST_TEST
+void checkDecodedDtsProfile(int profile);
+#endif
+
 bool SurroundDecoder::appendFrame() {
+#ifdef SURROUND_HOST_TEST
+    if (mDtsMode == DtsMode::Hd) checkDecodedDtsProfile(mContext->profile);
+#endif
     // Bound expansion even for many small, low-bitrate frames in one input.
     constexpr size_t kMaxSamplesPerChannel = 32 * 1536;
     const int rate = mFrame->sample_rate;
