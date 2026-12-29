@@ -4,6 +4,7 @@
 #include "C2FFMPEGComponentStore.h"
 
 #include <cstring>
+#include <utility>
 #include <SimpleC2Component.h>
 #include <SimpleC2Interface.h>
 #include <media/stagefright/foundation/MediaDefs.h>
@@ -112,13 +113,16 @@ public:
 private:
     using ProfileParam = C2P<C2StreamProfileLevelInfo::input>;
     static C2R ProfileLevelSetter(bool, const ProfileParam& old, ProfileParam& me) {
+        // C2R::plus appends failures but keeps the left-hand status. Start
+        // with BadValue for each invalid field so config returns C2_BAD_VALUE.
         C2R result = C2R::Ok();
         if (!me.F(me.v.profile).supportsAtAll(me.v.profile)) {
-            result = result.plus(C2SettingResultBuilder::BadValue(me.F(me.v.profile)));
+            result = C2SettingResultBuilder::BadValue(me.F(me.v.profile));
             me.set().profile = old.v.profile;
         }
         if (!me.F(me.v.level).supportsAtAll(me.v.level)) {
-            result = result.plus(C2SettingResultBuilder::BadValue(me.F(me.v.level)));
+            result = C2R(C2SettingResultBuilder::BadValue(me.F(me.v.level)))
+                    .plus(std::move(result));
             me.set().level = old.v.level;
         }
         return result;
